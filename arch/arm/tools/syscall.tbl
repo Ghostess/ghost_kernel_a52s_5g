@@ -450,7 +450,7 @@
 434	common	pidfd_open			sys_pidfd_open
 435	common	clone3				sys_clone3
 436	common	close_range			sys_close_range
-# 437 reserved for openat2
+437	common	openat2				sys_openat2
 # 438 reserved for pidfd_getfd
 439 common  faccessat2              sys_faccessat2
 440	common	process_madvise			sys_process_madvise
