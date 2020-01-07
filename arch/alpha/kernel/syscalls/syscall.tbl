@@ -477,7 +477,7 @@
 # 545 reserved for clone3
 546	common	close_range			sys_close_range
 547	common	openat2				sys_openat2
-# 548 reserved for pidfd_getfd
+548	common	pidfd_getfd			sys_pidfd_getfd
 # 549 reserved for faccessat2
 550	common	process_madvise			sys_process_madvise
 551	common	epoll_pwait2			sys_epoll_pwait2

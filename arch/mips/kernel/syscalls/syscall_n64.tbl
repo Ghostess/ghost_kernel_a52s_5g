@@ -352,7 +352,7 @@
 435	n64	clone3				__sys_clone3
 436	n64	close_range			sys_close_range
 437	n64	openat2				sys_openat2
-# 438 reserved for pidfd_getfd
+438	n64	pidfd_getfd			sys_pidfd_getfd
 # 439 reserved for faccessat2
 440	n64	process_madvise			sys_process_madvise
 441	n64	epoll_pwait2			sys_epoll_pwait2

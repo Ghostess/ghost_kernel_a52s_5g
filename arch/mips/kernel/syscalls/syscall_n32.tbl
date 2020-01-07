@@ -376,7 +376,7 @@
 435	n32	clone3				__sys_clone3
 436	n32	close_range			sys_close_range
 437	n32	openat2				sys_openat2
-# 438 reserved for pidfd_getfd
+438	n32	pidfd_getfd			sys_pidfd_getfd
 # 439 reserved for faccessat2
 440	n32	process_madvise			sys_process_madvise
 441	n32	epoll_pwait2			compat_sys_epoll_pwait2
