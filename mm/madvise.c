@@ -1230,6 +1230,7 @@ SYSCALL_DEFINE6(process_madvise, int, which, pid_t, upid,
 	struct iovec iovstack[UIO_FASTIOV];
 	struct iovec *iov = iovstack;
 	struct iov_iter iter;
+	unsigned int f_flags;
 
 	if (flags != 0)
 		return -EINVAL;
@@ -1247,7 +1248,7 @@ SYSCALL_DEFINE6(process_madvise, int, which, pid_t, upid,
 		if (upid < 0)
 			return -EINVAL;
 
-		pid = pidfd_get_pid(upid);
+		pid = pidfd_get_pid(upid, &f_flags);
 		if (IS_ERR(pid))
 			return PTR_ERR(pid);
 		break;
