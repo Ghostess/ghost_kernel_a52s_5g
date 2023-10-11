@@ -132,6 +132,12 @@ struct sde_plane {
 	struct sde_csc_cfg csc_cfg;
 	struct sde_csc_cfg *csc_usr_ptr;
 	struct sde_csc_cfg *csc_ptr;
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	const struct drm_msm_pcc *pcc_cfg;
+	uint32_t pcc_coeff[9];
+	struct sde_csc_cfg csc_pcc_cfg;
+	struct sde_csc_cfg *csc_pcc_ptr;
+#endif
 
 	uint32_t cached_lut_flag;
 	struct sde_hw_scaler3_cfg scaler3_cfg;
@@ -1181,6 +1187,113 @@ static inline void _sde_plane_setup_csc(struct sde_plane *psde)
 			psde->csc_ptr->csc_mv[1],
 			psde->csc_ptr->csc_mv[2]);
 }
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+#define CSC_MASK			0x7fffff
+#define CSC_ONE				(1 << 16)
+#define CSC_DGM_ONE			(1 << 9)
+#define CSC_10BIT_LIMIT			0x3ff
+#define CSC_8BIT_LIMIT			0xff
+#define PCC_MASK			0x3ffff
+#define PCC_ONE				(1 << 15)
+
+#define CSC_BIAS_CLAMP(value) \
+	{ 0, 0, 0 }, \
+	{ 0, 0, 0 }, \
+	{ 0, value, 0, value, 0, value }, \
+	{ 0, value, 0, value, 0, value }
+
+static const struct sde_csc_cfg sde_identity_csc_cfg = {
+	{
+		CSC_ONE, 0, 0,
+		0, CSC_ONE, 0,
+		0, 0, CSC_ONE,
+	},
+	CSC_BIAS_CLAMP(CSC_8BIT_LIMIT),
+};
+static const struct sde_csc_cfg sde_identity_csc10_cfg = {
+	{
+		CSC_ONE, 0, 0,
+		0, CSC_ONE, 0,
+		0, 0, CSC_ONE,
+	},
+	CSC_BIAS_CLAMP(CSC_10BIT_LIMIT),
+};
+static const struct sde_csc_cfg sde_identity_csc_dgm_cfg = {
+	{
+		CSC_DGM_ONE, 0, 0,
+		0, CSC_DGM_ONE, 0,
+		0, 0, CSC_DGM_ONE,
+	},
+};
+
+static inline s32 csc_to_signed(u32 v)
+{
+	return sign_extend32(v, __fls(CSC_MASK));
+}
+
+static inline u32 csc_to_unsigned(s32 v)
+{
+	return ((u32) v) & CSC_MASK;
+}
+
+static inline s32 pcc_to_signed(u32 v)
+{
+	return sign_extend32(v, __fls(PCC_MASK));
+}
+
+static inline void _sde_plane_mul_csc_pcc(struct sde_plane *psde,
+					  const struct sde_csc_cfg *csc_cfg)
+{
+	unsigned int i, j, u;
+
+	memcpy(&psde->csc_pcc_cfg, csc_cfg, sizeof(psde->csc_pcc_cfg));
+
+	for (i = 0; i < 3; i++) {
+		for (j = 0; j < 3; j++) {
+			unsigned int ij = i * 3 + j;
+			s64 sum = 0;
+
+			for (u = 0; u < 3; u++) {
+				unsigned int iu = i * 3 + u;
+				unsigned int uj = u * 3 + j;
+				s64 csc = csc_to_signed(csc_cfg->csc_mv[uj]);
+				s64 pcc = pcc_to_signed(psde->pcc_coeff[iu]);
+
+				sum += csc * pcc;
+			}
+
+			sum = div_s64(sum, PCC_ONE);
+
+			psde->csc_pcc_cfg.csc_mv[ij] = csc_to_unsigned(sum);
+		}
+	}
+}
+
+static inline void _sde_plane_setup_csc_pcc(struct sde_plane *psde)
+{
+	const struct sde_csc_cfg *csc_ptr = psde->csc_ptr;
+
+	psde->csc_pcc_ptr = NULL;
+
+	if (!psde->pcc_cfg)
+		return;
+
+	if (!csc_ptr) {
+		if (psde->features & BIT(SDE_SSPP_CSC_10BIT))
+			csc_ptr = &sde_identity_csc10_cfg;
+		else if (psde->features & BIT(SDE_SSPP_CSC))
+			csc_ptr = &sde_identity_csc_cfg;
+		else if (psde->features & BIT(SDE_SSPP_DGM_CSC))
+			csc_ptr = &sde_identity_csc_dgm_cfg;
+		else
+			return;
+	}
+
+	_sde_plane_mul_csc_pcc(psde, csc_ptr);
+
+	psde->csc_pcc_ptr = &psde->csc_pcc_cfg;
+}
+#endif // #if IS_ENABLED(CONFIG_GHOST_AOSP)
 
 static void sde_color_process_plane_setup(struct drm_plane *plane)
 {
@@ -1475,7 +1588,12 @@ static int _sde_plane_color_fill(struct sde_plane *psde,
 			psde->pipe_hw->ops.setup_format(psde->pipe_hw,
 					fmt, blend_enable,
 					SDE_SSPP_SOLID_FILL,
+				#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 					pstate->multirect_index);
+				#else
+					pstate->multirect_index,
+					false);
+				#endif
 
 		if (psde->pipe_hw->ops.setup_rects)
 			psde->pipe_hw->ops.setup_rects(psde->pipe_hw,
@@ -2746,11 +2864,34 @@ static int sde_plane_atomic_check(struct drm_plane *plane,
 exit:
 	return ret;
 }
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+struct sde_csc_cfg *sde_plane_get_csc_cfg(struct drm_plane *plane)
+{
+	struct sde_plane_state *pstate;
+	struct sde_csc_cfg *csc_ptr;
+	struct sde_plane *psde;
+
+	psde = to_sde_plane(plane);
+	pstate = to_sde_plane_state(plane->state);
+
+	if (sde_plane_is_fod_layer(&pstate->base))
+		csc_ptr = NULL;
+	else if (psde->csc_pcc_ptr)
+		csc_ptr = psde->csc_pcc_ptr;
+	else
+		csc_ptr = psde->csc_ptr;
+
+	return csc_ptr;
+}
+#endif
 
 void sde_plane_flush(struct drm_plane *plane)
 {
 	struct sde_plane *psde;
 	struct sde_plane_state *pstate;
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	struct sde_csc_cfg *csc_ptr;
+#endif
 
 	if (!plane || !plane->state) {
 		SDE_ERROR("invalid plane\n");
@@ -2759,6 +2900,9 @@ void sde_plane_flush(struct drm_plane *plane)
 
 	psde = to_sde_plane(plane);
 	pstate = to_sde_plane_state(plane->state);
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	csc_ptr = sde_plane_get_csc_cfg(&psde->base);
+#endif
 
 	/*
 	 * These updates have to be done immediately before the plane flush
@@ -2770,9 +2914,13 @@ void sde_plane_flush(struct drm_plane *plane)
 	else if (psde->color_fill & SDE_PLANE_COLOR_FILL_FLAG)
 		/* force 100% alpha */
 		_sde_plane_color_fill(psde, psde->color_fill, 0xFF);
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	else if (psde->pipe_hw && psde->csc_ptr && psde->pipe_hw->ops.setup_csc)
 		psde->pipe_hw->ops.setup_csc(psde->pipe_hw, psde->csc_ptr);
-
+#else
+	else if (psde->pipe_hw && csc_ptr && psde->pipe_hw->ops.setup_csc)
+		psde->pipe_hw->ops.setup_csc(psde->pipe_hw, csc_ptr);
+#endif
 	/* flag h/w flush complete */
 	if (plane->state)
 		pstate->pending = false;
@@ -2884,6 +3032,9 @@ static void _sde_plane_map_prop_to_dirty_bits(void)
 	plane_prop_array[PLANE_PROP_V_DECIMATE] =
 	plane_prop_array[PLANE_PROP_SRC_CONFIG] =
 	plane_prop_array[PLANE_PROP_ZPOS] =
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	plane_prop_array[PLANE_PROP_FOD] =
+#endif
 	plane_prop_array[PLANE_PROP_EXCL_RECT_V1] =
 		SDE_PLANE_DIRTY_RECTS;
 
@@ -3116,6 +3267,9 @@ static void _sde_plane_update_roi_config(struct drm_plane *plane,
 static void _sde_plane_update_format_and_rects(struct sde_plane *psde,
 	struct sde_plane_state *pstate, const struct sde_format *fmt)
 {
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	struct sde_csc_cfg *csc_ptr;
+#endif
 	uint32_t src_flags = 0;
 
 	SDE_DEBUG_PLANE(psde, "rotation 0x%X\n", pstate->rotation);
@@ -3126,10 +3280,26 @@ static void _sde_plane_update_format_and_rects(struct sde_plane *psde,
 	if (pstate->rotation & DRM_MODE_ROTATE_90)
 		src_flags |= SDE_SSPP_ROT_90;
 
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	/* update csc */
+	if (SDE_FORMAT_IS_YUV(fmt))
+		_sde_plane_setup_csc(psde);
+	else
+		psde->csc_ptr = 0;
+
+	_sde_plane_setup_csc_pcc(psde);
+
+	csc_ptr = sde_plane_get_csc_cfg(&psde->base);
+#endif
+
 	/* update format */
 	psde->pipe_hw->ops.setup_format(psde->pipe_hw, fmt,
 	   pstate->const_alpha_en, src_flags,
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	   pstate->multirect_index);
+	#else
+	   pstate->multirect_index, !!csc_ptr);
+	#endif
 
 	if (psde->pipe_hw->ops.setup_cdp) {
 		struct sde_hw_pipe_cdp_cfg *cdp_cfg = &pstate->cdp_cfg;
@@ -3152,12 +3322,14 @@ static void _sde_plane_update_format_and_rects(struct sde_plane *psde,
 	_sde_plane_sspp_setup_sys_cache(psde, pstate,
 			sde_format_is_tp10_ubwc(fmt));
 
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	/* update csc */
 	if (SDE_FORMAT_IS_YUV(fmt))
 		_sde_plane_setup_csc(psde);
 	else
 		psde->csc_ptr = 0;
-
+#endif
+			
 	if (psde->pipe_hw->ops.setup_inverse_pma) {
 		uint32_t pma_mode = 0;
 
@@ -3170,7 +3342,11 @@ static void _sde_plane_update_format_and_rects(struct sde_plane *psde,
 
 	if (psde->pipe_hw->ops.setup_dgm_csc)
 		psde->pipe_hw->ops.setup_dgm_csc(psde->pipe_hw,
+		#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 			pstate->multirect_index, psde->csc_usr_ptr);
+		#else
+			pstate->multirect_index, csc_ptr);
+		#endif
 }
 
 static void _sde_plane_update_sharpening(struct sde_plane *psde)
@@ -3265,6 +3441,38 @@ static void _sde_plane_check_lut_dirty(struct sde_plane *psde,
 	SDE_EVT32(DRMID(&psde->base), pstate->scaler3_cfg.lut_flag,
 		SDE_EVTLOG_ERROR);
 }
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+static inline void _sde_plane_set_csc_pcc(struct sde_plane *psde,
+					  struct sde_plane_state *pstate,
+					  struct drm_crtc *crtc)
+{
+	const struct drm_msm_pcc *pcc_cfg = sde_cp_crtc_get_pcc_cfg(crtc);
+
+	if (pcc_cfg == psde->pcc_cfg)
+		return;
+
+	psde->pcc_cfg = pcc_cfg;
+
+	if (pcc_cfg) {
+		unsigned int i = 0;
+
+#define set_coeff(m) \
+	psde->pcc_coeff[i++] = psde->pcc_cfg->m;
+
+		set_coeff(r.r);
+		set_coeff(r.g);
+		set_coeff(r.b);
+		set_coeff(g.r);
+		set_coeff(g.g);
+		set_coeff(g.b);
+		set_coeff(b.r);
+		set_coeff(b.g);
+		set_coeff(b.b);
+	}
+
+	pstate->dirty |= SDE_PLANE_DIRTY_RECTS;
+}
+#endif
 
 static int sde_plane_sspp_atomic_update(struct drm_plane *plane,
 				struct drm_plane_state *old_state)
@@ -3350,6 +3558,9 @@ static int sde_plane_sspp_atomic_update(struct drm_plane *plane,
 	 */
 	_sde_plane_sspp_atomic_check_mode_changed(psde, state,
 								old_state);
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	_sde_plane_set_csc_pcc(psde, pstate, crtc);
+#endif
 
 	/* re-program the output rects always if partial update roi changed */
 	if (sde_crtc_is_crtc_roi_dirty(crtc->state))
@@ -3414,6 +3625,19 @@ static void _sde_plane_atomic_disable(struct drm_plane *plane,
 		psde->pipe_hw->ops.update_multirect(psde->pipe_hw, false,
 				multirect_index, SDE_SSPP_MULTIRECT_TIME_MX);
 }
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+int sde_plane_is_fod_layer(const struct drm_plane_state *drm_state)
+{
+	struct sde_plane_state *pstate;
+
+	if (!drm_state)
+		return 0;
+
+	pstate = to_sde_plane_state(drm_state);
+
+	return sde_plane_get_property(pstate, PLANE_PROP_FOD);
+}
+#endif
 
 static void sde_plane_atomic_update(struct drm_plane *plane,
 				struct drm_plane_state *old_state)
@@ -3770,8 +3994,10 @@ static void _sde_plane_install_properties(struct drm_plane *plane,
 	struct sde_kms_info *info;
 	struct sde_plane *psde = to_sde_plane(plane);
 	bool is_master;
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	int zpos_max = 255;
 	int zpos_def = 0;
+#endif
 
 	if (!plane || !psde) {
 		SDE_ERROR("invalid plane\n");
@@ -3794,6 +4020,7 @@ static void _sde_plane_install_properties(struct drm_plane *plane,
 		return;
 	}
 
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	if (sde_is_custom_client()) {
 		if (catalog->mixer_count &&
 				catalog->mixer[0].sblk->maxblendstages) {
@@ -3808,10 +4035,17 @@ static void _sde_plane_install_properties(struct drm_plane *plane,
 		/* reserve zpos == 0 for primary planes */
 		zpos_def = drm_plane_index(plane) + 1;
 	}
+#endif
 
 	msm_property_install_range(&psde->property_info, "zpos",
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		0x0, 0, zpos_max, zpos_def, PLANE_PROP_ZPOS);
+#else
+		0x0, 0, INT_MAX, 0, PLANE_PROP_ZPOS);
 
+	msm_property_install_range(&psde->property_info, "fod",
+		0x0, 0, INT_MAX, 0, PLANE_PROP_FOD);
+#endif
 	msm_property_install_range(&psde->property_info, "alpha",
 		0x0, 0, 255, 255, PLANE_PROP_ALPHA);
 
@@ -4098,11 +4332,31 @@ static int sde_plane_atomic_set_property(struct drm_plane *plane,
 		SDE_ERROR_PLANE(psde, "invalid state\n");
 	} else {
 		pstate = to_sde_plane_state(state);
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+		idx = msm_property_index(&psde->property_info,
+				property);
+		if (idx == PLANE_PROP_ZPOS) {
+			struct drm_property *fod_property;
+
+			fod_property = psde->property_info.
+					property_array[PLANE_PROP_FOD];
+			ret = msm_property_atomic_set(&psde->property_info,
+					&pstate->property_state,
+					fod_property,
+					!!(val & FOD_PRESSED_LAYER_ZORDER));
+			if (ret)
+				SDE_ERROR("failed to set fod prop");
+
+			val &= ~FOD_PRESSED_LAYER_ZORDER;
+		}
+#endif
 		ret = msm_property_atomic_set(&psde->property_info,
 				&pstate->property_state, property, val);
 		if (!ret) {
+		#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 			idx = msm_property_index(&psde->property_info,
 					property);
+		#endif
 			switch (idx) {
 			case PLANE_PROP_INPUT_FENCE:
 				_sde_plane_set_input_fence(psde, pstate, val);

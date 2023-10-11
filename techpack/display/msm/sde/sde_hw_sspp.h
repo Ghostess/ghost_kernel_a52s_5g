@@ -306,7 +306,12 @@ struct sde_hw_sspp_ops {
 	void (*setup_format)(struct sde_hw_pipe *ctx,
 			const struct sde_format *fmt,
 			bool blend_enabled, u32 flags,
+		#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 			enum sde_sspp_multirect_index index);
+		#else
+			enum sde_sspp_multirect_index index,
+			bool force_csc);
+		#endif
 
 	/**
 	 * setup_rects - setup pipe ROI rectangles

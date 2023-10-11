@@ -686,6 +686,9 @@ struct stm_ts_data {
 	int (*stm_ts_systemreset)(struct stm_ts_data *ts, unsigned int msec);
 	int (*stm_ts_wait_for_ready)(struct stm_ts_data *ts);
 	void (*stm_ts_command)(struct stm_ts_data *ts, u8 cmd, bool checkecho);
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	bool fod_pressed;
+#endif
 };
 
 //core

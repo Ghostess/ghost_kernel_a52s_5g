@@ -129,7 +129,11 @@ static ssize_t hall_detect_show(struct device *dev,
 	int state;
 
 	list_for_each_entry(hall, &hall_ic_list, list) {
+		#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		if (hall->event != SW_FLIP)
+		#else
+		if (hall->event != SW_LID)
+		#endif
 			continue;
 		hall->state = !!gpio_get_value_cansleep(hall->gpio);
 		state = hall->state ^ hall->active_low;
@@ -383,7 +387,11 @@ static void hall_ic_work(struct work_struct *work)
 		state ? "close" : "open", hall->state);
 
 	if (hall->input) {
+		#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		input_report_switch(hall->input, hall->event, state);
+		#else
+		input_report_switch(hall->input, SW_LID, state);
+		#endif
 		input_sync(hall->input);
 	}
 
@@ -501,7 +509,11 @@ static int hall_ic_input_dev_register(struct hall_ic_data *hall)
 	}
 
 	hall->input = input;
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	input_set_capability(input, EV_SW, hall->event);
+	#else
+	input_set_capability(input, EV_SW, SW_LID);
+	#endif
 	input->name = hall->name;
 	input->phys = hall->name;
 	input->open = hall_ic_open;
@@ -774,7 +786,11 @@ static int hall_ic_resume(struct device *dev)
 		pr_info("%s %s %s(%d)\n", __func__, hall->name,
 			state ? "close" : "open", hall->state);
 		disable_irq_wake(hall->irq);
+		#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		input_report_switch(hall->input, hall->event, state);
+		#else
+		input_report_switch(hall->input, SW_LID, state);
+		#endif
 		input_sync(hall->input);
 	}
 	return 0;

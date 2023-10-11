@@ -229,7 +229,11 @@ static void sde_hw_sspp_update_multirect(struct sde_hw_pipe *ctx,
 }
 
 static void _sspp_setup_opmode(struct sde_hw_pipe *ctx,
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		u32 mask, u8 en)
+	#else
+		bool csc_en, bool yuv_en)
+	#endif
 {
 	u32 idx;
 	u32 opmode;
@@ -240,17 +244,28 @@ static void _sspp_setup_opmode(struct sde_hw_pipe *ctx,
 		return;
 
 	opmode = SDE_REG_READ(&ctx->hw, SSPP_VIG_OP_MODE + idx);
-
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	if (en)
 		opmode |= mask;
 	else
 		opmode &= ~mask;
+#else
+	opmode &= ~(VIG_OP_CSC_EN | VIG_OP_CSC_SRC_DATAFMT);
+	if (csc_en)
+		opmode |= VIG_OP_CSC_EN;
 
+	if (yuv_en)
+		opmode |= VIG_OP_CSC_SRC_DATAFMT;
+#endif
 	SDE_REG_WRITE(&ctx->hw, SSPP_VIG_OP_MODE + idx, opmode);
 }
 
 static void _sspp_setup_csc10_opmode(struct sde_hw_pipe *ctx,
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		u32 mask, u8 en)
+	#else
+		bool csc_en, bool yuv_en)
+	#endif
 {
 	u32 idx;
 	u32 opmode;
@@ -259,11 +274,19 @@ static void _sspp_setup_csc10_opmode(struct sde_hw_pipe *ctx,
 		return;
 
 	opmode = SDE_REG_READ(&ctx->hw, SSPP_VIG_CSC_10_OP_MODE + idx);
+#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 	if (en)
 		opmode |= mask;
 	else
 		opmode &= ~mask;
+#else
+	opmode &= ~(VIG_CSC_10_EN | VIG_CSC_10_SRC_DATAFMT);
+	if (csc_en)
+		opmode |= VIG_CSC_10_EN;
 
+	if (yuv_en)
+		opmode |= VIG_CSC_10_SRC_DATAFMT;
+#endif
 	SDE_REG_WRITE(&ctx->hw, SSPP_VIG_CSC_10_OP_MODE + idx, opmode);
 }
 
@@ -298,7 +321,12 @@ static void sde_hw_sspp_set_src_split_order(struct sde_hw_pipe *ctx,
 static void sde_hw_sspp_setup_format(struct sde_hw_pipe *ctx,
 		const struct sde_format *fmt,
 		bool const_alpha_en, u32 flags,
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		enum sde_sspp_multirect_index rect_mode)
+	#else
+		enum sde_sspp_multirect_index rect_mode,
+		bool force_csc)
+	#endif
 {
 	struct sde_hw_blk_reg_map *c;
 	u32 chroma_samp, unpack, src_format;
@@ -307,6 +335,9 @@ static void sde_hw_sspp_setup_format(struct sde_hw_pipe *ctx,
 	u32 op_mode_off, unpack_pat_off, format_off;
 	u32 idx;
 	bool const_color_en = true;
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	bool csc_en = force_csc || SDE_FORMAT_IS_YUV(fmt);
+#endif
 
 	if (_sspp_subblk_offset(ctx, SDE_SSPP_SRC, &idx) || !fmt)
 		return;
@@ -402,12 +433,20 @@ static void sde_hw_sspp_setup_format(struct sde_hw_pipe *ctx,
 
 	/* update scaler opmode, if appropriate */
 	if (test_bit(SDE_SSPP_CSC, &ctx->cap->features))
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		_sspp_setup_opmode(ctx, VIG_OP_CSC_EN | VIG_OP_CSC_SRC_DATAFMT,
 			SDE_FORMAT_IS_YUV(fmt));
+	#else
+		_sspp_setup_opmode(ctx, csc_en, SDE_FORMAT_IS_YUV(fmt));
+	#endif
 	else if (test_bit(SDE_SSPP_CSC_10BIT, &ctx->cap->features))
+	#if !IS_ENABLED(CONFIG_GHOST_AOSP)
 		_sspp_setup_csc10_opmode(ctx,
 			VIG_CSC_10_EN | VIG_CSC_10_SRC_DATAFMT,
 			SDE_FORMAT_IS_YUV(fmt));
+	#else
+		_sspp_setup_csc10_opmode(ctx, csc_en, SDE_FORMAT_IS_YUV(fmt));
+	#endif
 
 	SDE_REG_WRITE(c, format_off + idx, src_format);
 	SDE_REG_WRITE(c, unpack_pat_off + idx, unpack);

@@ -7471,4 +7471,7 @@ CONFIG_NETFILTER_XT_SET=y
 # NoMount
 CONFIG_NOMOUNT=y
 
+# AOSP Support
+# CONFIG_GHOST_AOSP is not set
+
 # End of Custom additions

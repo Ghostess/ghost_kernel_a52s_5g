@@ -350,5 +350,8 @@ bool sde_plane_is_cache_required(struct drm_plane *plane,
  */
 void sde_plane_static_img_control(struct drm_plane *plane,
 		enum sde_crtc_cache_state state);
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+int sde_plane_is_fod_layer(const struct drm_plane_state *drm_state);
+#endif
 
 #endif /* _SDE_PLANE_H_ */

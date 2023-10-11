@@ -40,6 +40,9 @@
 #define MAX_TE_SOURCE_ID  2
 
 #define SEC_PANEL_NAME_MAX_LEN  256
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+struct dsi_display *primary_display;
+#endif
 
 u8 dbgfs_tx_cmd_buf[SZ_4K];
 
@@ -7482,6 +7485,9 @@ int dsi_display_get_modes(struct dsi_display *display,
 exit:
 	*out_modes = display->modes;
 	rc = 0;
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	primary_display = display;
+#endif
 
 error:
 	if (rc) {
@@ -9348,6 +9354,11 @@ int dsi_display_unprepare(struct dsi_display *display)
 
 	return rc;
 }
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+struct dsi_display *get_main_display(void) {
+	return primary_display;
+}
+#endif
 
 void __init dsi_display_register(void)
 {

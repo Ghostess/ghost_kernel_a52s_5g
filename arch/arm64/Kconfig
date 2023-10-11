@@ -2012,3 +2012,10 @@ source "arch/arm64/kvm/Kconfig"
 if CRYPTO
 source "arch/arm64/crypto/Kconfig"
 endif
+
+config GHOST_AOSP
+	bool "Enable AOSP compatibility patches"
+	default n
+	help
+	  Enable AOSP-specific display UDFPS/FOD, proximity, and hall sensor
+	  behavior for custom AOSP ROMs. Leave disabled for One UI.
