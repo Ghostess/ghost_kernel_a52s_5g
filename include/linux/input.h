@@ -12,6 +12,13 @@
 #define ABS_MT_FIRST		ABS_MT_TOUCH_MAJOR
 #define ABS_MT_LAST		ABS_MT_TOOL_Y
 
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+#undef SW_MAX
+#undef SW_CNT
+#define SW_MAX			0x10
+#define SW_CNT			(SW_MAX+1)
+#endif
+
 /*
  * In-kernel definitions.
  */

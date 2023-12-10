@@ -88,10 +88,18 @@ static void synaptics_ts_gesture_event(struct synaptics_ts_data *ts, u8 *event_b
 			sec_input_gesture_report(&ts->client->dev, SPONGE_EVENT_TYPE_FOD_PRESS, x, y);
 			input_info(true, &ts->client->dev, "%s: FOD %sPRESS\n",
 					__func__, p_gesture_status->gesture_id ? "" : "LONG");
+		#if IS_DEFINED(CONFIG_GHOST_AOSP)
+			ts->fod_pressed = true;
+			sysfs_notify(&ts->plat_data->input_dev->dev.kobj, NULL, "fod_pressed");
+		#endif
 		} else if (p_gesture_status->gesture_id == SYNAPTICS_TS_GESTURE_ID_FOD_RELEASE) {
 			sec_input_gesture_report(&ts->client->dev, SPONGE_EVENT_TYPE_FOD_RELEASE, x, y);
 			input_info(true, &ts->client->dev, "%s: FOD RELEASE\n", __func__);
 			memset(ts->plat_data->fod_data.vi_data, 0x0, ts->plat_data->fod_data.vi_size);
+		#if IS_DEFINED(CONFIG_GHOST_AOSP)
+			ts->fod_pressed = false;
+			sysfs_notify(&ts->plat_data->input_dev->dev.kobj, NULL, "fod_pressed");
+		#endif
 		} else if (p_gesture_status->gesture_id == SYNAPTICS_TS_GESTURE_ID_FOD_OUT) {
 			sec_input_gesture_report(&ts->client->dev, SPONGE_EVENT_TYPE_FOD_OUT, x, y);
 			input_info(true, &ts->client->dev, "%s: FOD OUT\n", __func__);
@@ -922,7 +930,7 @@ irqreturn_t synaptics_ts_irq_thread(int irq, void *ptr)
 	}
 
 	mutex_lock(&ts->eventlock);
-
+	
 	remain_event_count = ts->event_data.data_length/sizeof(struct sec_touch_event_data);
 	do {
 		event_buff = &ts->event_data.buf[curr_pos * sizeof(struct sec_touch_event_data)];

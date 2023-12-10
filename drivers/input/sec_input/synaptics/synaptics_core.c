@@ -193,15 +193,30 @@ static void secure_touch_stop(struct synaptics_ts_data *ts, bool stop)
 		input_info(true, &ts->client->dev, "%s: %d\n", __func__, stop);
 	}
 }
+#if IS_DEFINED(CONFIG_GHOST_AOSP)
+static ssize_t fod_pressed_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct synaptics_ts_data *ts = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%u\n", ts->fod_pressed);
+}
+#endif
 
 static DEVICE_ATTR(secure_touch_enable, (S_IRUGO | S_IWUSR | S_IWGRP),
 		secure_touch_enable_show, secure_touch_enable_store);
 static DEVICE_ATTR(secure_touch, S_IRUGO, secure_touch_show, NULL);
 static DEVICE_ATTR(secure_ownership, S_IRUGO, secure_ownership_show, NULL);
+#if IS_DEFINED(CONFIG_GHOST_AOSP)
+static DEVICE_ATTR(fod_pressed, S_IRUGO, fod_pressed_show, NULL);
+#endif
 static struct attribute *secure_attr[] = {
 	&dev_attr_secure_touch_enable.attr,
 	&dev_attr_secure_touch.attr,
 	&dev_attr_secure_ownership.attr,
+#if IS_DEFINED(CONFIG_GHOST_AOSP)
+	&dev_attr_fod_pressed.attr,
+#endif
 	NULL,
 };
 
@@ -686,8 +701,10 @@ void synaptics_ts_reinit(void *data)
 */
 	/* synaptics_ts_set_up_app_fw(ts); */
 
+#if !IS_DEFINED(CONFIG_GHOST_AOSP)
 	if (ts->do_set_up_report)
 		synaptics_ts_set_up_report(ts);
+#endif
 
 	synaptics_ts_rezero(ts);
 
@@ -1192,10 +1209,14 @@ static void synaptics_ts_parse_dt(struct device *dev, struct synaptics_ts_data *
 	}
 
 	ts->support_immediate_cmd = of_property_read_bool(np, "synaptics,support_immediate_cmd");
+#if !IS_DEFINED(CONFIG_GHOST_AOSP)
 	ts->do_set_up_report = of_property_read_bool(np, "synaptics,do_set_up_report");
 
 	input_info(true, dev, "%s: support_immediate_cmd:%d, do_set_up_report:%d\n",
 			__func__, ts->support_immediate_cmd, ts->do_set_up_report);
+#else
+	input_info(true, dev, "%s: support_immediate_cmd:%d\n", __func__, ts->support_immediate_cmd);
+#endif
 }
 
 static int synaptics_ts_init(struct i2c_client *client)

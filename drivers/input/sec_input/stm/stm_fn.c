@@ -831,9 +831,12 @@ retry_pmode:
 			disable_irq_wake(ts->irq);
 	}
 
-	if (mode == TO_LOWPOWER_MODE)
+	if (mode == TO_LOWPOWER_MODE) {
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+		ts->fod_pressed = 0;
+#endif
 		ts->plat_data->power_state = SEC_INPUT_STATE_LPM;
-	else
+	} else
 		ts->plat_data->power_state = SEC_INPUT_STATE_POWER_ON;
 
 error:

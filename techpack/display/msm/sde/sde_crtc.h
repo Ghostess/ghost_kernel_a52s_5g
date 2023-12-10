@@ -466,6 +466,9 @@ struct sde_crtc_state {
 	struct sde_hw_scaler3_lut_cfg scl3_lut_cfg;
 
 	struct sde_core_perf_params new_perf;
+#if IS_ENABLED(CONFIG_GHOST_AOSP)
+	bool color_invert_on;
+#endif
 };
 
 enum sde_crtc_irq_state {
