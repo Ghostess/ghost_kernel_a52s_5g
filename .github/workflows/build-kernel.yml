@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - susfs
+      - dev
     paths-ignore:
       - 'README.md'
       - '.gitignore'
@@ -13,6 +14,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        rom: [One-UI, AOSP]
 
     steps:
       - name: Checkout repository
@@ -33,26 +38,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y flex kmod cpio libelf-dev
 
-      - name: Compile Kernel
+      - name: Compile ${{ matrix.rom }} Kernel
+        env:
+          ROM: ${{ matrix.rom }}
         run: |
           chmod +x ./build_kernel_zip.sh
-          ./build_kernel_zip.sh
+          if [ "$ROM" = "AOSP" ]; then
+            ./build_kernel_zip.sh aosp
+          else
+            ./build_kernel_zip.sh
+          fi
 
-      - name: Upload OneUI Release
+      - name: Upload ${{ matrix.rom }} Release
         uses: actions/upload-artifact@v7
         with:
-          path: "release/*One-UI*.zip"
+          path: "release/*${{ matrix.rom }}*.zip"
           archive: false
 
-      - name: Upload AOSP Release
+      - name: Upload ${{ matrix.rom }} Kernel Config
         uses: actions/upload-artifact@v7
         with:
-          path: "release/*AOSP*.zip"
-          archive: false
-
-      - name: Upload Kernel Config
-        uses: actions/upload-artifact@v7
-        with:
+          name: ${{ matrix.rom }}-Config
           path: "release/.config"
           archive: false
           include-hidden-files: true
