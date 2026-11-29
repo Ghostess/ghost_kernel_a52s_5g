@@ -20,6 +20,8 @@ die()     { echo -e "${RED}${BOLD}[ERR]${NC}   $*" >&2; exit 1; }
 
 # build vars
 CLEAN_BUILD=false
+DEFCONFIG_DIRTY=false
+ROM_TYPE="One-UI"
 
 for arg in "${BUILD_ARGS[@]}"
 do
@@ -27,6 +29,11 @@ do
         "clean")
             info "'clean' argument passed to the build script."
             CLEAN_BUILD=true
+            ;;
+        "aosp")
+            info "'aosp' argument passed to the build script."
+            ROM_TYPE="AOSP"
+            DEFCONFIG_DIRTY=true
             ;;
         *)
             die "'$arg' isnt a valid argument!"
@@ -74,6 +81,7 @@ MAGISK_APK_URL="https://github.com/topjohnwu/Magisk/releases/download/v30.7/Magi
 
 # Script lives in the kernel root — resolve its real location regardless of cwd
 KERNEL_ROOT="$(cd "$(dirname "$0")" && pwd)"
+CONFIG_SCRIPT="${KERNEL_ROOT}/scripts/config"
 KSU_NAME="BakaSU"
 KSU_DIR="${KERNEL_ROOT}/BakaSU"
 TOOLCHAIN_DIR="${KERNEL_ROOT}/toolchain"
@@ -254,6 +262,16 @@ make -C "${KERNEL_ROOT}" O="${OUT_DIR}" CC=clang CROSS_COMPILE=aarch64-linux-gnu
     || die "defconfig failed"
 success "Defconfig generated"
 
+if [[ $DEFCONFIG_DIRTY == "true" ]]; then
+    info "Regenerating defconfig..."
+    if [[ $ROM_TYPE == "AOSP" ]]; then
+        $CONFIG_SCRIPT --file "${OUT_DIR}/.config" --enable GHOST_AOSP
+    fi
+    make -C "${KERNEL_ROOT}" O="${OUT_DIR}" CC=clang CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1 ARCH=arm64 olddefconfig \
+        || die "olddefconfig failed"
+    success "Defconfig regenerated"
+fi
+
 # ─── Step 7: Kernel build ────────────────────────────────────────────────────
 info "Installing headers serially"
 make -j"${THREAD_COUNT}" \
@@ -388,176 +406,174 @@ KERNEL_IMAGE="${OUT_DIR}/arch/arm64/boot/Image"
 SUCCESSFUL_ZIPS=()
 
 # ─── Master Loop: Pack One-UI then AOSP ──────────────────────────────────────
-for ROM_TYPE in "One-UI" "AOSP"; do
-    echo ""
-    info "=========================================================="
-    info " Starting packing phase for ${ROM_TYPE}..."
-    info "=========================================================="
+echo ""
+info "=========================================================="
+info " Starting packing phase for ${ROM_TYPE}..."
+info "=========================================================="
 
-    if [[ "$ROM_TYPE" == "One-UI" ]]; then
-        MAGISKBOOT_BOOT_DIR="${BASE_IMAGES_DIR}/oneui/boot"
-        MAGISKBOOT_VENDOR_DIR="${BASE_IMAGES_DIR}/oneui/vendor_boot"
+if [[ "$ROM_TYPE" == "One-UI" ]]; then
+    MAGISKBOOT_BOOT_DIR="${BASE_IMAGES_DIR}/oneui/boot"
+    MAGISKBOOT_VENDOR_DIR="${BASE_IMAGES_DIR}/oneui/vendor_boot"
+elif [[ "$ROM_TYPE" == "AOSP" ]]; then
+    MAGISKBOOT_BOOT_DIR="${BASE_IMAGES_DIR}/aosp/boot"
+    MAGISKBOOT_VENDOR_DIR="${BASE_IMAGES_DIR}/aosp/vendor_boot"
+fi
+
+ZIP_NAME="${AUTHOR}"
+ZIP_NAME+="_${BUILD_DATE}"
+ZIP_NAME+="_${ROM_TYPE}"
+if [[ "$BRANCH" == "susfs" ]]; then
+    ZIP_NAME+="_SUSFS"
+fi
+ZIP_NAME+="_${KSU_NAME}-${KSU_VERSION}"
+ZIP_NAME+="_${DEVICE}"
+ZIP_NAME+="_${SHA}"
+ZIP_NAME+=".zip"
+
+# ─── Step 9: boot.img ────────────────────────────────────────────────────────
+find "${IMAGES_DIR}" -mindepth 1 -delete
+info "Repacking boot.img..."
+cd "${MAGISKBOOT_BOOT_DIR}" || die "Missing ${MAGISKBOOT_BOOT_DIR}"
+rm -f kernel ramdisk.cpio new-boot.img
+magiskboot unpack boot.img || die "magiskboot unpack boot.img failed"
+
+cp "$KERNEL_IMAGE" kernel
+
+magiskboot repack boot.img || die "magiskboot repack boot.img failed"
+mkdir -p "${IMAGES_DIR}"
+cp new-boot.img "${IMAGES_DIR}/boot.img" || die "new-boot.img not found after repack"
+# Clean up unpacked artefacts left by magiskboot (kernel, ramdisk.cpio, new-boot.img)
+rm -f kernel ramdisk.cpio new-boot.img
+cd "${KERNEL_ROOT}"
+success "boot.img repacked and placed in ${IMAGES_DIR}/"
+
+# ─── Step 10: dtbo.img ───────────────────────────────────────────────────────
+info "Copying dtbo.img..."
+DTBO_SRC="${OUT_DIR}/arch/arm64/boot/dtbo.img"
+[[ -f "$DTBO_SRC" ]] || die "dtbo.img not found at ${DTBO_SRC}"
+cp "$DTBO_SRC" "${IMAGES_DIR}/dtbo.img"
+success "dtbo.img placed in ${IMAGES_DIR}/"
+
+# ─── Step 11: vendor_boot.img ────────────────────────────────────────────────
+info "Repacking vendor_boot.img..."
+cd "${MAGISKBOOT_VENDOR_DIR}" || die "Missing ${MAGISKBOOT_VENDOR_DIR}"
+rm -f dtb header ramdisk.cpio new-boot.img
+rm -rf ramdisk
+set +e
+magiskboot unpack -h vendor_boot.img
+ret=$?
+set -e
+
+if [[ "$ret" -ne 0 && "$ret" -ne 3 ]]; then
+    die "magiskboot unpack vendor_boot.img failed (exit code $ret)"
+fi
+
+# Replace dtb with yupik.dtb
+YUPIK_DTB="${OUT_DIR}/arch/arm64/boot/dts/vendor/qcom/yupik.dtb"
+[[ -f "$YUPIK_DTB" ]] || die "yupik.dtb not found at ${YUPIK_DTB}"
+cp "$YUPIK_DTB" dtb
+
+# Patch header: replace board name value, preserving the key and all other fields
+[[ -f header ]] || die "vendor_boot header file not found after unpack"
+sed -i 's/^name=.*/name=SRPUE26A001/' header
+
+# Extract ramdisk
+mkdir -p ramdisk
+cd ramdisk || die "Failed to cd into ramdisk"
+cpio -idmu < ../ramdisk.cpio || die "cpio extract failed"
+
+# ── Surgical module replacement ───────────────────────────────────────────────
+# Remove only what we own: stale .ko files, stale modules.* files, 5.4-gki contents
+# Leave everything else untouched: first_stage_ramdisk/, lib/firmware/
+rm -f lib/modules/*.ko
+rm -f lib/modules/modules.alias \
+        lib/modules/modules.dep \
+        lib/modules/modules.load \
+        lib/modules/modules.softdep
+# Wipe contents of any *-gki dirs including dotfiles, preserving the directories themselves
+if [ -d "lib/modules" ]; then
+    find lib/modules -maxdepth 1 -type d -name '*-gki' -print0 |
+        while IFS= read -r -d '' gki_dir; do
+            find "${gki_dir:?}" -mindepth 1 -delete
+        done
+fi
+# Copy fresh .ko files flat into lib/modules/
+mkdir -p lib/modules
+find "${MODULES_VERSIONED_DIR}" -name "*.ko" -exec cp -t lib/modules/ {} + \
+    || die "Failed to copy .ko files into ramdisk"
+
+# Copy generated modules.* files
+cp "${FLAT_VERSIONED_DIR}/modules.dep"     lib/modules/ || die "Failed to copy modules.dep"
+cp "${FLAT_VERSIONED_DIR}/modules.alias"   lib/modules/ || die "Failed to copy modules.alias"
+cp "${FLAT_VERSIONED_DIR}/modules.softdep" lib/modules/ || die "Failed to copy modules.softdep"
+cp "${FLAT_VERSIONED_DIR}/modules.load"    lib/modules/ || die "Failed to copy modules.load"
+
+# Copy firmware file (static, but must be present for any vendor_boot.img)
+FIRMWARE_SRC="${KERNEL_ROOT}/firmware/tsp_stm"
+[[ -d "$FIRMWARE_SRC" ]] || die "Firmware source not found at ${FIRMWARE_SRC}"
+mkdir -p lib/firmware/tsp_stm
+cp "${FIRMWARE_SRC}"/fts5cu56a_a52sxq* lib/firmware/tsp_stm/ \
+    || die "Failed to copy firmware files"
+
+if [[ "$ROM_TYPE" == "One-UI" ]]; then
+    echo "Applying fstab patch..."
+    if patch --fuzz=0 first_stage_ramdisk/fstab.qcom "$FSTAB_PATCH"; then
+        echo "fstab patch: success."
     else
-        MAGISKBOOT_BOOT_DIR="${BASE_IMAGES_DIR}/aosp/boot"
-        MAGISKBOOT_VENDOR_DIR="${BASE_IMAGES_DIR}/aosp/vendor_boot"
+        die "fstab patch: match error, file structure changed and patch needs an update."
     fi
+fi
 
-    ZIP_NAME="${AUTHOR}"
-    ZIP_NAME+="_${BUILD_DATE}"
-    ZIP_NAME+="_${ROM_TYPE}"
-    if [[ "$BRANCH" == "susfs" ]]; then
-        ZIP_NAME+="_SUSFS"
-    fi
-    ZIP_NAME+="_${KSU_NAME}-${KSU_VERSION}"
-    ZIP_NAME+="_${DEVICE}"
-    ZIP_NAME+="_${SHA}"
-    ZIP_NAME+=".zip"
+# Fix permissions
+find . -type d -exec chmod 755 '{}' \;
+find . -type f -exec chmod 644 '{}' \;
 
-    # ─── Step 9: boot.img ────────────────────────────────────────────────────────
-    find "${IMAGES_DIR}" -mindepth 1 -delete
-    info "Repacking boot.img..."
-    cd "${MAGISKBOOT_BOOT_DIR}" || die "Missing ${MAGISKBOOT_BOOT_DIR}"
-    rm -f kernel ramdisk.cpio new-boot.img
-    magiskboot unpack boot.img || die "magiskboot unpack boot.img failed"
+# Repack ramdisk cpio
+find . -mindepth 1 -print0 \
+    | cpio --null -o -H newc --owner root:root > ../ramdisk.cpio \
+    || die "cpio repack failed"
 
-    cp "$KERNEL_IMAGE" kernel
+cd ..
+rm -rf ramdisk/
 
-    magiskboot repack boot.img || die "magiskboot repack boot.img failed"
-    mkdir -p "${IMAGES_DIR}"
-    cp new-boot.img "${IMAGES_DIR}/boot.img" || die "new-boot.img not found after repack"
-    # Clean up unpacked artefacts left by magiskboot (kernel, ramdisk.cpio, new-boot.img)
-    rm -f kernel ramdisk.cpio new-boot.img
-    cd "${KERNEL_ROOT}"
-    success "boot.img repacked and placed in ${IMAGES_DIR}/"
+magiskboot repack vendor_boot.img || die "magiskboot repack vendor_boot.img failed"
+cp new-boot.img "${IMAGES_DIR}/vendor_boot.img" || die "new-boot.img not found after vendor_boot repack"
+# Clean up unpacked artefacts left by magiskboot (dtb, header, ramdisk.cpio, new-boot.img)
+rm -f dtb header ramdisk.cpio new-boot.img
+cd "${KERNEL_ROOT}"
+success "vendor_boot.img repacked and placed in ${IMAGES_DIR}/"
 
-    # ─── Step 10: dtbo.img ───────────────────────────────────────────────────────
-    info "Copying dtbo.img..."
-    DTBO_SRC="${OUT_DIR}/arch/arm64/boot/dtbo.img"
-    [[ -f "$DTBO_SRC" ]] || die "dtbo.img not found at ${DTBO_SRC}"
-    cp "$DTBO_SRC" "${IMAGES_DIR}/dtbo.img"
-    success "dtbo.img placed in ${IMAGES_DIR}/"
+# ─── Step 12: Patch update-binary ────────────────────────────────────────────
+info "Patching update-binary (ROM, Root, Build date)..."
+[[ -f "$UPDATE_BINARY" ]] || die "update-binary not found at ${UPDATE_BINARY}"
 
-    # ─── Step 11: vendor_boot.img ────────────────────────────────────────────────
-    info "Repacking vendor_boot.img..."
-    cd "${MAGISKBOOT_VENDOR_DIR}" || die "Missing ${MAGISKBOOT_VENDOR_DIR}"
-    rm -f dtb header ramdisk.cpio new-boot.img
-    rm -rf ramdisk
-    set +e
-    magiskboot unpack -h vendor_boot.img
-    ret=$?
-    set -e
+# Escape strings for sed
+ROM_ESC="$(printf '%s\n' "$ROM_TYPE" | sed 's/[\/&]/\\&/g')"
+ROOT_ESC="$(printf '%s\n' "$ROOT_DISPLAY" | sed 's/[\/&]/\\&/g')"
+DATE_ESC="$(printf '%s\n' "$BUILD_DATE" | sed 's/[\/&]/\\&/g')"
 
-    if [[ "$ret" -ne 0 && "$ret" -ne 3 ]]; then
-        die "magiskboot unpack vendor_boot.img failed (exit code $ret)"
-    fi
+sed -i \
+    -e "s|^ui_print \"ROM:.*\";$|ui_print \"ROM:        ${ROM_ESC}\";|" \
+    -e "s|^ui_print \"Root:.*\";$|ui_print \"Root:       ${ROOT_ESC}\";|" \
+    -e "s|^ui_print \"Build date:.*\";$|ui_print \"Build date: ${DATE_ESC}\";|" \
+    "$UPDATE_BINARY" || die "sed patch of update-binary failed"
 
-    # Replace dtb with yupik.dtb
-    YUPIK_DTB="${OUT_DIR}/arch/arm64/boot/dts/vendor/qcom/yupik.dtb"
-    [[ -f "$YUPIK_DTB" ]] || die "yupik.dtb not found at ${YUPIK_DTB}"
-    cp "$YUPIK_DTB" dtb
+# Verify the patches actually landed
+grep -Fq "ROM:        ${ROM_TYPE}"     "$UPDATE_BINARY" || die "update-binary ROM patch did not apply"
+grep -Fq "Root:       ${ROOT_DISPLAY}" "$UPDATE_BINARY" || die "update-binary Root patch did not apply"
+grep -Fq "Build date: ${BUILD_DATE}"   "$UPDATE_BINARY" || die "update-binary Build date patch did not apply"
+success "update-binary patched and verified"
 
-    # Patch header: replace board name value, preserving the key and all other fields
-    [[ -f header ]] || die "vendor_boot header file not found after unpack"
-    sed -i 's/^name=.*/name=SRPUE26A001/' header
+# ─── Step 13: Make flashable zip ─────────────────────────────────────────────
+info "Creating flashable zip: ${ZIP_NAME}..."
+[[ ! -f "${RELEASE_DIR}/${ZIP_NAME}" ]] || warn "Overwriting existing zip: ${ZIP_NAME}"
+cd "${TEMPLATE_ZIP_DIR}" || die "Missing ${TEMPLATE_ZIP_DIR}"
+zip -X -r -9 "${RELEASE_DIR}/${ZIP_NAME}" META-INF/ images/ \
+    || die "zip creation failed"
+cd "${KERNEL_ROOT}"
+success "Flashable zip created: release/${ZIP_NAME}"
 
-    # Extract ramdisk
-    mkdir -p ramdisk
-    cd ramdisk || die "Failed to cd into ramdisk"
-    cpio -idmu < ../ramdisk.cpio || die "cpio extract failed"
-
-    # ── Surgical module replacement ───────────────────────────────────────────────
-    # Remove only what we own: stale .ko files, stale modules.* files, 5.4-gki contents
-    # Leave everything else untouched: first_stage_ramdisk/, lib/firmware/
-    rm -f lib/modules/*.ko
-    rm -f lib/modules/modules.alias \
-          lib/modules/modules.dep \
-          lib/modules/modules.load \
-          lib/modules/modules.softdep
-    # Wipe contents of any *-gki dirs including dotfiles, preserving the directories themselves
-    if [ -d "lib/modules" ]; then
-        find lib/modules -maxdepth 1 -type d -name '*-gki' -print0 |
-            while IFS= read -r -d '' gki_dir; do
-                find "${gki_dir:?}" -mindepth 1 -delete
-            done
-    fi
-    # Copy fresh .ko files flat into lib/modules/
-    mkdir -p lib/modules
-    find "${MODULES_VERSIONED_DIR}" -name "*.ko" -exec cp -t lib/modules/ {} + \
-        || die "Failed to copy .ko files into ramdisk"
-
-    # Copy generated modules.* files
-    cp "${FLAT_VERSIONED_DIR}/modules.dep"     lib/modules/ || die "Failed to copy modules.dep"
-    cp "${FLAT_VERSIONED_DIR}/modules.alias"   lib/modules/ || die "Failed to copy modules.alias"
-    cp "${FLAT_VERSIONED_DIR}/modules.softdep" lib/modules/ || die "Failed to copy modules.softdep"
-    cp "${FLAT_VERSIONED_DIR}/modules.load"    lib/modules/ || die "Failed to copy modules.load"
-
-    # Copy firmware file (static, but must be present for any vendor_boot.img)
-    FIRMWARE_SRC="${KERNEL_ROOT}/firmware/tsp_stm"
-    [[ -d "$FIRMWARE_SRC" ]] || die "Firmware source not found at ${FIRMWARE_SRC}"
-    mkdir -p lib/firmware/tsp_stm
-    cp "${FIRMWARE_SRC}"/fts5cu56a_a52sxq* lib/firmware/tsp_stm/ \
-        || die "Failed to copy firmware files"
-
-    if [[ "$ROM_TYPE" == "One-UI" ]]; then
-        echo "Applying fstab patch..."
-        if patch --fuzz=0 first_stage_ramdisk/fstab.qcom "$FSTAB_PATCH"; then
-            echo "fstab patch: success."
-        else
-            die "fstab patch: match error, file structure changed and patch needs an update."
-        fi
-    fi
-
-    # Fix permissions
-    find . -type d -exec chmod 755 '{}' \;
-    find . -type f -exec chmod 644 '{}' \;
-
-    # Repack ramdisk cpio
-    find . -mindepth 1 -print0 \
-        | cpio --null -o -H newc --owner root:root > ../ramdisk.cpio \
-        || die "cpio repack failed"
-
-    cd ..
-    rm -rf ramdisk/
-
-    magiskboot repack vendor_boot.img || die "magiskboot repack vendor_boot.img failed"
-    cp new-boot.img "${IMAGES_DIR}/vendor_boot.img" || die "new-boot.img not found after vendor_boot repack"
-    # Clean up unpacked artefacts left by magiskboot (dtb, header, ramdisk.cpio, new-boot.img)
-    rm -f dtb header ramdisk.cpio new-boot.img
-    cd "${KERNEL_ROOT}"
-    success "vendor_boot.img repacked and placed in ${IMAGES_DIR}/"
-
-    # ─── Step 12: Patch update-binary ────────────────────────────────────────────
-    info "Patching update-binary (ROM, Root, Build date)..."
-    [[ -f "$UPDATE_BINARY" ]] || die "update-binary not found at ${UPDATE_BINARY}"
-
-    # Escape strings for sed
-    ROM_ESC="$(printf '%s\n' "$ROM_TYPE" | sed 's/[\/&]/\\&/g')"
-    ROOT_ESC="$(printf '%s\n' "$ROOT_DISPLAY" | sed 's/[\/&]/\\&/g')"
-    DATE_ESC="$(printf '%s\n' "$BUILD_DATE" | sed 's/[\/&]/\\&/g')"
-
-    sed -i \
-        -e "s|^ui_print \"ROM:.*\";$|ui_print \"ROM:        ${ROM_ESC}\";|" \
-        -e "s|^ui_print \"Root:.*\";$|ui_print \"Root:       ${ROOT_ESC}\";|" \
-        -e "s|^ui_print \"Build date:.*\";$|ui_print \"Build date: ${DATE_ESC}\";|" \
-        "$UPDATE_BINARY" || die "sed patch of update-binary failed"
-
-    # Verify the patches actually landed
-    grep -Fq "ROM:        ${ROM_TYPE}"     "$UPDATE_BINARY" || die "update-binary ROM patch did not apply"
-    grep -Fq "Root:       ${ROOT_DISPLAY}" "$UPDATE_BINARY" || die "update-binary Root patch did not apply"
-    grep -Fq "Build date: ${BUILD_DATE}"   "$UPDATE_BINARY" || die "update-binary Build date patch did not apply"
-    success "update-binary patched and verified"
-
-    # ─── Step 13: Make flashable zip ─────────────────────────────────────────────
-    info "Creating flashable zip: ${ZIP_NAME}..."
-    [[ ! -f "${RELEASE_DIR}/${ZIP_NAME}" ]] || warn "Overwriting existing zip: ${ZIP_NAME}"
-    cd "${TEMPLATE_ZIP_DIR}" || die "Missing ${TEMPLATE_ZIP_DIR}"
-    zip -X -r -9 "${RELEASE_DIR}/${ZIP_NAME}" META-INF/ images/ \
-        || die "zip creation failed"
-    cd "${KERNEL_ROOT}"
-    success "Flashable zip created: release/${ZIP_NAME}"
-
-    SUCCESSFUL_ZIPS+=("release/${ZIP_NAME}")
-done
+SUCCESSFUL_ZIPS+=("release/${ZIP_NAME}")
 
 # ─── Done ────────────────────────────────────────────────────────────────────
 echo ""
