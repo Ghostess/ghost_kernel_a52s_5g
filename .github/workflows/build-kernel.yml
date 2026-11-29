@@ -58,7 +58,6 @@ jobs:
       - name: Upload ${{ matrix.rom }} Kernel Config
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.rom }}-Config
-          path: "release/.config"
+          path: "release/${{ matrix.rom }}*.txt"
           archive: false
           include-hidden-files: true

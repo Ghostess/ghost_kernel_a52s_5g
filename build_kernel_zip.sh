@@ -96,6 +96,7 @@ TEMPLATE_ZIP_DIR="${KERNEL_ROOT}/template-zip-file"
 IMAGES_DIR="${TEMPLATE_ZIP_DIR}/images"
 UPDATE_BINARY="${TEMPLATE_ZIP_DIR}/META-INF/com/google/android/update-binary"
 BRANCH=$(git -C "$KERNEL_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)
+CONFIG_EXPORT="${RELEASE_DIR}/${ROM_TYPE}-Config.txt"
 
 # ─── Sanity checks ────────────────────────────────────────────────────────────
 
@@ -304,9 +305,9 @@ make -j"${THREAD_COUNT}" \
     || die "Kernel build failed"
 success "Kernel build complete"
 
-info "Exporting .config to release folder..."
-cp "${OUT_DIR}/.config" "${RELEASE_DIR}/" || die "Failed to copy .config to release folder"
-success ".config exported"
+info "Exporting ${ROM_TYPE} .config to release folder..."
+cp "${OUT_DIR}/.config" $CONFIG_EXPORT || die "Failed to copy .config to release folder"
+success "${ROM_TYPE} .config exported"
 
 # ─── Step 8: Install and strip modules, generate module metadata ──────────────
 info "Installing kernel modules..."
