@@ -58,9 +58,13 @@ I am NOT a kernel developer. this is just my personal kernel that i made for mys
 # How to build
 Run `build_kernel_zip.sh` for a fully automated kernel build (builds oneui by default and places the flashable zip in the release/ folder along with the rom specific .config from the build)
 
-you can run 'build_kernel_zip.sh' with arguments (clean, aosp).
-'clean' resets the 'out/' folder before building.
+you can run `build_kernel_zip.sh` with arguments (clean, aosp).
+'clean' resets the "out/" folder before building.
 'aosp' builds the aosp version of the kernel instead.
+
+for example:
+`bash build_kernel_zip.sh aosp clean`<br>
+cleans "out/" and builds the aosp version of the kernel.
 
 The script downloads and extracts required build tools (`clang` and `magiskboot`) into the local `toolchain/` directory. No system-wide installation is performed.
 
