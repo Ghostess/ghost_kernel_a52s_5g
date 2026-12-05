@@ -3344,7 +3344,7 @@ int insert_vm_struct(struct mm_struct *mm, struct vm_area_struct *vma)
 		pr_err("vma : %lu => %lu-%lu\n", (unsigned long)overlap,
 				overlap->vm_start, overlap->vm_end - 1);
 #if defined(CONFIG_DEBUG_VM_MAPLE_TREE)
-		mt_dump(&mm->mm_mt);
+		mt_dump(&mm->mm_mt, mt_dump_hex);
 #endif
 		BUG();
 	}
