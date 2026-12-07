@@ -2400,8 +2400,9 @@ do_mas_align_munmap(struct ma_state *mas, struct vm_area_struct *vma,
 	/*
 	 * If we need to split any vma, do it now to save pain later.
 	 *
-	 * Split pmd and munlock page on the border
-	 * of the range.
+	 * Note: mremap's move_vma VM_ACCOUNT handling assumes a partially
+	 * unmapped vm_area_struct will remain in use: so lower split_vma
+	 * places tmp vma above, and higher split_vma places tmp vma below.
 	 */
 
 	/* Does it split the first one? */
@@ -2472,7 +2473,7 @@ do_mas_align_munmap(struct ma_state *mas, struct vm_area_struct *vma,
 	if (unlikely(uf)) {
 		/*
 		 * If userfaultfd_unmap_prep returns an error the vmas
-		 * will remain splitted, but userland will get a
+		 * will remain split, but userland will get a
 		 * highly unexpected error anyway. This is no
 		 * different than the case where the first of the two
 		 * __split_vma fails, but we don't undo the first
@@ -2482,21 +2483,6 @@ do_mas_align_munmap(struct ma_state *mas, struct vm_area_struct *vma,
 		error = userfaultfd_unmap_prep(mm, start, end, uf);
 		if (error)
 			goto userfaultfd_error;
-	}
-
-	/*
-	 * unlock any mlock()ed ranges before detaching vmas
-	 */
-	if (mm->locked_vm) {
-		MA_STATE(locked, &mt_detach, start, end - 1);
-		struct vm_area_struct *tmp;
-
-		mas_for_each(&locked, tmp, end - 1) {
-			if (tmp->vm_flags & VM_LOCKED) {
-				mm->locked_vm -= vma_pages(tmp);
-				munlock_vma_pages_all(tmp);
-			}
-		}
 	}
 
 	/* Point of no return */
@@ -3216,6 +3202,7 @@ void exit_mmap(struct mm_struct *mm)
 			if (vma->vm_flags & VM_LOCKED)
 				munlock_vma_pages_all(vma);
 		}
+		mas_set(&mas, 0);
 	}
 
 	arch_exit_mmap(mm);
@@ -3234,7 +3221,7 @@ void exit_mmap(struct mm_struct *mm)
 	/* Use ULONG_MAX here to ensure all VMAs in the mm are unmapped */
 	unmap_vmas(&tlb, &mm->mm_mt, vma, 0, ULONG_MAX);
 	free_pgtables(&tlb, &mm->mm_mt, vma, FIRST_USER_ADDRESS,
-		      USER_PGTABLES_CEILING);
+			USER_PGTABLES_CEILING);
 	tlb_finish_mmu(&tlb, 0, -1);
 	up_write(&mm->mmap_sem);
 
@@ -3263,7 +3250,7 @@ void exit_mmap(struct mm_struct *mm)
 
 	trace_exit_mmap(mm);
 	__mt_destroy(&mm->mm_mt);
-	mmap_write_unlock(mm);
+	up_write(&mm->mmap_sem);
 	vm_unacct_memory(nr_accounted);
 }
 
