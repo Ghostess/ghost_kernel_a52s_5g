@@ -7,7 +7,8 @@
 set -euo pipefail
 BUILD_ARGS=("$@")
 THREAD_COUNT="$(nproc)"
-HOST_ARCH="$(uname -i)"
+HOST_OS="$(uname -s)"
+HOST_ARCH="$(uname -m)"
 
 # ─── Colour helpers ───────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -26,11 +27,11 @@ ROM_TYPE="One-UI"
 for arg in "${BUILD_ARGS[@]}"
 do
     case "$arg" in
-        "clean")
+        clean)
             info "'clean' argument passed to the build script."
             CLEAN_BUILD=true
             ;;
-        "aosp")
+        aosp)
             info "'aosp' argument passed to the build script."
             ROM_TYPE="AOSP"
             DEFCONFIG_DIRTY=true
@@ -64,16 +65,23 @@ DEVICE="a52sxq"
 KBUILD_BUILD_USER="ghost"
 KBUILD_BUILD_HOST="release"
 
+case "$HOST_OS" in
+    Linux)
+        ;;
+    *)
+    die "Unsupported OS: $HOST_OS"
+    ;;
+esac
+
 case "$HOST_ARCH" in
-    x86_64*)
+    x86_64)
         CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz"
         ;;
     aarch64|arm64)
         CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-arm64/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz"
         ;;
     *)
-        echo "Unsupported architecture: $HOST_ARCH" >&2
-        exit 1
+        die "Unsupported architecture: $HOST_ARCH"
         ;;
 esac
 
